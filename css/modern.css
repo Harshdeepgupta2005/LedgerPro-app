@@ -2830,6 +2830,13 @@ body {
   gap: 18px;
 }
 
+.rpt-note {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 0 2px;
+}
+
 .rpt-card {
   background: var(--grad-surface);
   border: 1px solid var(--border);
@@ -2994,6 +3001,22 @@ body {
   background: color-mix(in srgb, var(--surface-2) 70%, transparent);
   font-weight: 800;
   border-top: 1px solid var(--border);
+}
+
+.rpt-bs-table .rpt-group-head td {
+  background: color-mix(in srgb, var(--primary-soft) 55%, transparent);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.rpt-bs-table .rpt-group-subtotal td {
+  background: color-mix(in srgb, var(--primary-soft) 35%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
 }
 
 .rpt-bs-table .rpt-empty {

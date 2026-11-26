@@ -154,15 +154,15 @@ app.whenReady().then(async () => {
     collect('trial.fluxPreserved', dr - cr, openImb, 0.005);
     const trialSum = dr + cr;
 
-    // ---- P&L (all-time) — canonical contract: normal-balance sums over full
-    // account balances (opening-inclusive), identical to views.plFigures().
-    // The old flows-only model disagreed with the P&L the moment a real book
-    // kept brought-forward openings on Income/Expense accounts.
+    // ---- P&L (all-time) — period-only contract: ONLY vouchers in the window,
+    // never account openings. Nominal openings and earlier results are carried
+    // to the Balance Sheet as brought-forward profit/loss.
     let income = 0, expense = 0;
+    const fAll = flows(null, null);
     for (const a of accounts) {
-      const b = bal(a, null);
-      if (a.group === 'Income') income += b;
-      else if (a.group === 'Expenses') expense += b;
+      const g = fAll[a.id] || { dr: 0, cr: 0 };
+      if (a.group === 'Income') income += g.cr - g.dr;
+      else if (a.group === 'Expenses') expense += g.dr - g.cr;
     }
     const net = income - expense;
     collect('pl.income', income, income);
@@ -183,9 +183,10 @@ app.whenReady().then(async () => {
       if (a.group === 'Liabilities') liab += b;
     }
 
-    // ---- Flow-based net (vouchers only): the CF's A+B+C building block and
-    // the harness's capital-form equivalent of the app's plFigures net. ----
-    const f = flows(null, null);
+    // ---- The SAME period-only net the P&L prints and the CF uses as its
+    // A+B+C building block; with the BS brought-forward line it reproduces
+    // the full nominal position. ----
+    const f = fAll;
     let fincome = 0, fexpense = 0;
     for (const a of accounts) {
       const g = f[a.id] || { dr: 0, cr: 0 };
@@ -258,6 +259,32 @@ app.whenReady().then(async () => {
     open('balance');
     const aTot = parseFloat(readData('assets'));
     const lTot = parseFloat(readData('liabilities'));
+    // The split is explicit: current-period profit on its own row, nominal
+    // openings on the brought-forward row — never mixed into the P&L.
+    collect('ui.bs.currentProfit', parseFloat(readData('net')), +fnet.toFixed(2), 0.005);
+    const broughtEl = document.querySelector('[data-total-brought]');
+    if (broughtEl)
+      collect('ui.bs.brought', parseFloat(broughtEl.getAttribute('data-total-brought')), +plOpen.toFixed(2), 0.005);
+    else collect('ui.bs.brought', Math.abs(plOpen) < 0.005 ? 0 : 1, 0);
+    // Category subtotals must add up to each panel's grand total.
+    const readSubtotal = (name) => {
+      const el = document.querySelector('[data-subtotal-' + name + ']');
+      return el ? parseFloat(el.getAttribute('data-subtotal-' + name)) : null;
+    };
+    const assetSubs = ['assets-noncurrent', 'assets-current-nonliquid', 'assets-current-liquid'];
+    const liabSubs = ['liabilities-noncurrent', 'liabilities-current'];
+    collect(
+      'ui.bs.assetSubtotalsSum',
+      assetSubs.reduce((s, k) => s + (readSubtotal(k) || 0), 0),
+      out.expected.assets,
+      0.02
+    );
+    collect(
+      'ui.bs.liabilitySubtotalsSum',
+      liabSubs.reduce((s, k) => s + (readSubtotal(k) || 0), 0) + (parseFloat(readData('suspense')) || 0),
+      lTot,
+      0.02
+    );
     collect('ui.bs.assets', aTot, out.expected.assets);
     // The equity panel now carries the explicit Profit & Loss A/c plus an
     // Opening Difference (Suspense A/c) row, so its grand total must equal the
@@ -355,12 +382,14 @@ app.whenReady().then(async () => {
 
     open('pl');
     // Canonical period contract (same arithmetic as the app's plFigures for
-    // the window): normal-balance balances incl. openings, filtered to range.
+    // the window): only vouchers dated inside [from, to]; openings stay on the
+    // Balance Sheet's brought-forward line.
     let pinc = 0, pexp = 0;
+    const pf = flows(from, to);
     for (const a of accounts) {
-      const b = bal(a, to, from);
-      if (a.group === 'Income') pinc += b;
-      else if (a.group === 'Expenses') pexp += b;
+      const g = pf[a.id] || { dr: 0, cr: 0 };
+      if (a.group === 'Income') pinc += g.cr - g.dr;
+      else if (a.group === 'Expenses') pexp += g.dr - g.cr;
     }
     const pnet = +(pinc - pexp).toFixed(2);
     // T-shaped contract: both panel bars balance on the heavier side's grand

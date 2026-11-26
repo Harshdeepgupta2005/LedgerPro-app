@@ -132,9 +132,9 @@ function monthlyFigures() {
 /* ---------- Dashboard ---------- */
 
 function renderDashboard() {
-  // Period mode must agree with the P&L printed for the same window — same
-  // normal-balance (opening-inclusive) contract via plFigures. With no period
-  // selected, cards keep their month-flows semantics ("This month").
+  // Period mode must agree with the P&L printed for the same window — both use
+  // the period-only plFigures helper (openings stay on the Balance Sheet). With
+  // no period selected, cards keep their month-flows semantics ("This month").
   const { income, expense } = state.period ? plFigures(state.period) : monthlyFigures();
   const statsSub = state.period ? 'In selected period' : 'This month';
   // The cash cards are POSITION statements, not flows: with a reporting period
@@ -1100,8 +1100,11 @@ function exportLedgerPDF() {
 
 const REPORT_META = {
   trial: { title: 'Trial Balance', sub: 'Debit and credit balances of every account' },
-  pl: { title: 'Profit & Loss Statement', sub: 'Income and expenses for the period' },
-  balance: { title: 'Balance Sheet', sub: 'Assets, equity and liabilities as of the end date' },
+  pl: { title: 'Profit & Loss Statement', sub: "Income and expenses from this period's vouchers only" },
+  balance: {
+    title: 'Balance Sheet',
+    sub: 'Assets by liquidity and liabilities by maturity, as of the end date',
+  },
   cashflow: { title: 'Cash Flow Statement', sub: 'How your cash changed' },
 };
 
@@ -1240,21 +1243,14 @@ function renderTrialBalance() {
     </div>`;
 }
 
-// Single source of truth for P&L figures (shared with the balance sheet's
-// capital section): normal-balance sums per group via Store.balanceOf — the
-// SAME arithmetic the trial balance, ledger and dashboard use, including each
-// account's opening. Summing flows alone would ignore openings, so P&L net
-// could drift away from the balance sheet's capital line. Totals are rounded
-// once at the boundary (round2) so no float dust survives into the reports.
+// Single source of truth for P&L figures: only vouchers dated inside the
+// selected window. Nominal-account openings are NOT current-period income or
+// expenses — they are carried to the Balance Sheet as brought-forward profit.
+// The cash-flow statement uses the same helper, so its profit line and this
+// statement can never disagree. Totals are rounded once at the boundary.
 function plFigures(range) {
-  let income = 0;
-  let expense = 0;
-  for (const a of Store.db.accounts) {
-    const bal = Store.balanceOf(a.id, range);
-    if (a.group === 'Income') income += bal;
-    else if (a.group === 'Expenses') expense += bal;
-  }
-  return { income: round2(income), expense: round2(expense), net: round2(income - expense) };
+  const f = periodFigures(Store.db.accounts, Store.db.vouchers, range || {});
+  return { income: round2(f.income), expense: round2(f.expense), net: round2(f.net) };
 }
 
 function renderPLStatement() {
@@ -1264,18 +1260,19 @@ function renderPLStatement() {
   const incTotal = figs.income;
   const profit = figs.net;
 
-  // Per-line figures use the identical balanceOf arithmetic (normal balance
-  // incl. opening), so listed rows and the printed totals can never disagree.
-  const lineBalance = (a) => Store.balanceOf(a.id, range);
+  // Per-line figures use the SAME period-only helper as the totals, so a line
+  // for an account with an opening cannot disagree with the printed grand
+  // total. Openings go straight to the Balance Sheet as brought-forward profit.
+  const lineFlow = (a) => accountFlow(a, Store.db.vouchers, range || {});
 
   const expenseList = Store.db.accounts
     .filter((a) => a.group === 'Expenses')
-    .map((a) => ({ a, bal: lineBalance(a) }))
+    .map((a) => ({ a, bal: lineFlow(a) }))
     .filter((x) => round2(x.bal) !== 0)
     .sort((a, b) => a.a.name.localeCompare(b.a.name));
   const incomeList = Store.db.accounts
     .filter((a) => a.group === 'Income')
-    .map((a) => ({ a, bal: lineBalance(a) }))
+    .map((a) => ({ a, bal: lineFlow(a) }))
     .filter((x) => round2(x.bal) !== 0)
     .sort((a, b) => a.a.name.localeCompare(b.a.name));
 
@@ -1304,6 +1301,7 @@ function renderPLStatement() {
 
   $('#reportBody').innerHTML = `
     <div class="rpt-wrap">
+      <div class="rpt-note">This statement counts only this period's transactions (${periodLabel()}). Opening balances and earlier results are carried to the Balance Sheet as brought-forward profit/loss.</div>
       <div class="rpt-bs-grid">
         <div class="rpt-bs-panel">
           <div class="rpt-bs-head"><span>Income</span><span>Amount</span></div>
@@ -1329,8 +1327,35 @@ function renderPLStatement() {
     </div>`;
 }
 
+// Balance Sheet presentation buckets. Assets are split by liquidity, liabilities
+// by maturity; equity (brought-forward + current profit) sits in the non-current
+// bucket alongside Equity / Non-Current Liabilities accounts.
+const BS_ASSET_BUCKETS = {
+  'Non-Current Assets': { key: 'assets-noncurrent' },
+  'Current Non-Liquid Assets': { key: 'assets-current-nonliquid' },
+  'Current Liquid Assets': { key: 'assets-current-liquid' },
+};
+const BS_LIABILITY_BUCKETS = {
+  'Non-Current Liability': { key: 'liabilities-noncurrent' },
+  'Current Liability': { key: 'liabilities-current' },
+};
+
+function bsAssetBucket(a) {
+  const cat = a.category || defaultCategory(a.group, a.type);
+  if (cat !== 'Current Assets') return 'Non-Current Assets';
+  // Report liquidity uses the raw Cash/Bank TYPE (not the stale `liquid` flag)
+  // so receivables never masquerade as cash on the Balance Sheet.
+  return isLiquidType(a.type) ? 'Current Liquid Assets' : 'Current Non-Liquid Assets';
+}
+
+function bsLiabilityBucket(a) {
+  const cat = a.category || defaultCategory(a.group, a.type);
+  return cat === 'Current Liabilities' ? 'Current Liability' : 'Non-Current Liability';
+}
+
 function renderBalanceSheet() {
-  const range = asOfRange();
+  const range = asOfRange(); // positions as of the period end
+  const plRange = reportRange(); // the exact window used by the P&L
 
   const assets = Store.db.accounts
     .filter((a) => a.group === 'Assets')
@@ -1344,35 +1369,81 @@ function renderBalanceSheet() {
     .filter((x) => round2(x.amt) !== 0)
     .sort((a, b) => a.a.name.localeCompare(b.a.name));
 
-  // The P&L effect on the sheet: the same plFigures() net the Profit & Loss
-  // statement prints — one figure by construction, never two near-equal sums.
-  const profit = plFigures(range).net;
+  const assetGroups = new Map();
+  for (const x of assets) {
+    const bucket = bsAssetBucket(x.a);
+    if (!assetGroups.has(bucket)) assetGroups.set(bucket, []);
+    assetGroups.get(bucket).push(x);
+  }
+  const liabilityGroups = new Map();
+  for (const x of liabilities) {
+    const bucket = bsLiabilityBucket(x.a);
+    if (!liabilityGroups.has(bucket)) liabilityGroups.set(bucket, []);
+    liabilityGroups.get(bucket).push(x);
+  }
 
-  const assetsTotal = round2(assets.reduce((s, x) => s + x.amt, 0));
-  const liabTotal = round2(liabilities.reduce((s, x) => s + x.amt, 0));
+  // The P&L effect on the sheet is the SAME current-period figure the Profit &
+  // Loss statement prints — only vouchers inside the selected window.
+  const profit = plFigures(plRange).net;
 
-  const assetRows = assets
-    .map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.amt)}</td></tr>`)
-    .join('');
-  const liabRows = liabilities
-    .map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.amt)}</td></tr>`)
-    .join('');
+  // Nominal openings and every earlier voucher belong to equity directly on
+  // this sheet, never to the current period's P&L. Together with `profit` they
+  // reproduce the full nominal balance as of the period end.
+  const brought = round2(broughtForwardProfit(Store.db.accounts, Store.db.vouchers, plRange || {}));
+
+  const sumRows = (rows) => rows.reduce((s, x) => s + x.amt, 0);
+  const amountRows = (rows) =>
+    rows.map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.amt)}</td></tr>`).join('') ||
+    '<tr><td colspan="2" class="rpt-empty">No accounts</td></tr>';
+
+  const groupSection = (title, rows, subtotal, key, extraRows = '') => `
+              <tr class="rpt-group-head"><td colspan="2">${title}</td></tr>
+              ${amountRows(rows)}
+              ${extraRows}
+              <tr class="rpt-subtotal rpt-group-subtotal" data-subtotal-${key}="${num2(subtotal)}">
+                <td>${title} total</td>
+                <td class="num ${subtotal < 0 ? 'text-red' : ''}">${fmt(subtotal)}</td>
+              </tr>`;
+
+  // Each bucket carries its own subtotal; the bucket subtotals add up to the
+  // panel's grand total.
+  const assetSubtotals = {};
+  for (const [title, meta] of Object.entries(BS_ASSET_BUCKETS))
+    assetSubtotals[meta.key] = round2(sumRows(assetGroups.get(title) || []));
+  const liabilitySubtotals = {};
+  for (const [title, meta] of Object.entries(BS_LIABILITY_BUCKETS))
+    liabilitySubtotals[meta.key] = round2(sumRows(liabilityGroups.get(title) || []));
+
+  const assetsTotal = round2(sumRows(assets));
+  const liabTotal = round2(sumRows(liabilities));
 
   // Opening-difference ("Suspense A/c") line: every voucher is self-balancing,
   // so any gap between the two panels comes solely from an unbalanced opening
   // set. Standard treatment (Tally & co.) is to surface it as its own line so
   // the Balance Sheet balances for real while the anomaly stays visible and
   // correctable — never hidden inside another figure.
-  const capitalTotal = round2(liabTotal + profit);
+  const capitalTotal = round2(liabTotal + brought + profit);
   const suspense = round2(assetsTotal - capitalTotal);
   const showSuspense = Math.abs(suspense) >= 0.005;
   const rightTotal = round2(capitalTotal + (showSuspense ? suspense : 0));
 
+  const broughtRow =
+    Math.abs(brought) >= 0.005
+      ? `
+              <tr class="rpt-subtotal" data-total-brought="${num2(brought)}" title="Nominal openings plus results before this period. Excluded from the current P&amp;L.">
+                <td>Brought-forward ${brought >= 0 ? 'profit' : 'loss'}</td>
+                <td class="num ${brought < 0 ? 'text-red' : ''}">${fmt(brought)}</td>
+              </tr>`
+      : '';
+
   const plRow = `
               <tr class="rpt-subtotal" data-total-net="${num2(profit)}">
-                <td>Profit &amp; Loss A/c (${profit >= 0 ? 'Profit' : 'Loss'})</td>
+                <td>Profit &amp; Loss A/c (current period ${profit >= 0 ? 'profit' : 'loss'})</td>
                 <td class="num ${profit < 0 ? 'text-red' : ''}">${fmt(profit)}</td>
               </tr>`;
+
+  // Equity (brought-forward + current profit) belongs to the non-current side.
+  const nonCurrentLiabSubtotal = round2(liabilitySubtotals['liabilities-noncurrent'] + brought + profit);
 
   const suspenseRow = showSuspense
     ? `
@@ -1402,8 +1473,19 @@ function renderBalanceSheet() {
           <div class="rpt-bs-head"><span>Liabilities &amp; Equity</span><span>Amount</span></div>
           <table class="rpt-bs-table">
             <tbody>
-              ${liabRows || '<tr><td colspan="2" class="rpt-empty">No liabilities</td></tr>'}
-              ${plRow}
+              ${groupSection(
+                'Non-Current Liability',
+                liabilityGroups.get('Non-Current Liability') || [],
+                nonCurrentLiabSubtotal,
+                BS_LIABILITY_BUCKETS['Non-Current Liability'].key,
+                `${broughtRow}${plRow}`
+              )}
+              ${groupSection(
+                'Current Liability',
+                liabilityGroups.get('Current Liability') || [],
+                liabilitySubtotals['liabilities-current'],
+                BS_LIABILITY_BUCKETS['Current Liability'].key
+              )}
               ${suspenseRow}
             </tbody>
           </table>
@@ -1413,7 +1495,11 @@ function renderBalanceSheet() {
           <div class="rpt-bs-head"><span>Assets</span><span>Amount</span></div>
           <table class="rpt-bs-table">
             <tbody>
-              ${assetRows || '<tr><td colspan="2" class="rpt-empty">No assets</td></tr>'}
+              ${Object.entries(BS_ASSET_BUCKETS)
+                .map(([title, meta]) =>
+                  groupSection(title, assetGroups.get(title) || [], assetSubtotals[meta.key], meta.key)
+                )
+                .join('')}
             </tbody>
           </table>
           <div class="rpt-bs-totals" data-total-assets="${num2(assetsTotal)}"><span>Total</span><span class="num">${fmt(assetsTotal)}</span></div>

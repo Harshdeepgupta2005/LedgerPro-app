@@ -1,9 +1,9 @@
 # LedgerPro — Bug List & Fixes
 
 **App:** LedgerPro (Electron desktop ledger)  
-**Version:** 1.7.4  
+**Version:** 1.7.6  
 **Prepared:** 2026-11-06  
-**Updated:** 2026-11-12 (auto-date, voucher-type shortcut, and search-clearing follow-ups)
+**Updated:** 2026-11-26 (v1.7.6 released: period-only P&L; grouped Balance Sheet subtotals)
 
 ---
 
@@ -11,12 +11,12 @@
 
 | Suite | Result | Checks |
 |-------|--------|--------|
-| Unit tests (`node --test`) | ✅ PASS | 28/28 |
+| Unit tests (`node --test`) | ✅ PASS | 30/30 |
 | ESLint | ✅ CLEAN | 0 errors |
 | DOM audit (`test-dom-audit.js`) | ✅ PASS | 92/92 IDs resolve |
-| Reports harness (`test-reports.js`) | ✅ REPORTS_OK | 84 checks |
-| Period harness (`test-period.js`) | ✅ PERIOD_OK | 71 checks |
-| Export harness (`test-export.js`) | ✅ EXPORT_OK | 41 CSV + 41 PDF |
+| Reports harness (`test-reports.js`) | ✅ REPORTS_OK | 95 checks |
+| Period harness (`test-period.js`) | ✅ PERIOD_OK | 74 checks |
+| Export harness (`test-export.js`) | ✅ EXPORT_OK | 48 CSV + 48 PDF |
 | Persistence harness (`test-persistence.js`) | ✅ PERSISTENCE_OK | all round-trips |
 | Smoke harness (`LEDGERPRO_SMOKE=1`) | ✅ SMOKE_OK | full app flow |
 
@@ -48,6 +48,10 @@ Changed `this.backend = 'sqlite'` to `this.backend = 'localstorage'` in the loca
 **File:** `js/app.js`  
 Added validation in `submitEntry()`: `Math.round(amount * 100) / 100 !== amount` rejects amounts with more than 2 decimal places.
 
+### BUG-004 — P&L included opening balances instead of only the selected period ✅ FIXED
+**Files:** `js/ledger-core.js`, `js/views.js`, `css/modern.css`  
+`plFigures()` now uses a single period-only helper (`accountFlow` / `periodFigures`) for both line items and totals: only vouchers dated inside `[from, to]` count. Nominal openings and earlier results are carried to the Balance Sheet as a new **Brought-forward profit/loss** row alongside the current-period **Profit & Loss A/c** row, so the sheet still balances while the P&L answers exactly "how much did I earn/spend in this period?". The cash-flow profit line uses the same figure, removing the three conflicting profit definitions. Dashboard cards in period mode follow the same contract.
+
 ---
 
 ## New features implemented
@@ -67,6 +71,14 @@ Alt+digit (⌥1–⌥4) now switches the voucher type even while focus is inside
 **Files:** `js/app.js`, `js/views.js`  
 Pressing Enter in the search box activates the highlighted result (if any) and always clears the query. Clicking anywhere outside the search box or results panel also clears it, including in the Accounts/Register filter views.
 
+### Feature 4: Grouped Balance Sheet with category subtotals ✅ IMPLEMENTED
+**Files:** `js/views.js`, `css/modern.css`, `scripts/test-reports.js`, `scripts/test-period.js`  
+The Balance Sheet now presents accounts in maturity/liquidity groups with a subtotal for each group:
+- **Assets:** Non-Current Assets · Current Non-Liquid Assets · Current Liquid Assets
+- **Liabilities & Equity:** Non-Current Liability · Current Liability
+
+Brought-forward profit/loss and the current-period Profit & Loss A/c rows sit inside the Non-Current Liability group, so equity is shown where it belongs and the two group subtotals on that side still reconcile to the panel total. Current-liquid classification uses the raw Cash/Bank account type, matching the cash-flow statement's definition and avoiding stale `liquid` flags on receivables.
+
 ---
 
 ## Test updates
@@ -76,3 +88,8 @@ Updated the persistence round-trip test to use two distinct accounts (`acc1`/`ac
 
 **File:** `eslint.config.js`  
 Added `setInterval` and `clearInterval` to browser globals.
+
+**Files:** `test/reports-math.test.js`, `scripts/test-reports.js`, `scripts/test-period.js`, `scripts/smoke.js`  
+Rewrote the report-math contract tests for the period-only P&L / brought-forward equity model (openings never enter the P&L; Balance Sheet assets = liabilities + brought-forward + current profit + suspense). Updated the Electron harness expectations to the same contract and added checks for the new `data-total-brought` row. Added ESLint globals for the new ledger-core helpers.
+
+The reports and period harnesses now also read `data-subtotal-<bucket>` amounts and assert that the new Balance Sheet group subtotals sum to each panel's grand total (95 and 74 checks respectively).

@@ -233,15 +233,32 @@ app.whenReady().then(async () => {
       setEntryType('Payment', { keepValid: true });
 
       (function () {
-        const exp = { assets: 0, liab: 0, inc: 0, expn: 0 };
+        const exp = { assets: 0, liab: 0, inc: 0, expn: 0, brought: 0 };
         let dr = 0;
         let cr = 0;
+        // P&L is period-only (all time here): derive income/expense from
+        // voucher flows, never from opening-inclusive account balances.
+        const flows = new Map();
+        for (const v of Store.db.vouchers) {
+          const d = flows.get(v.dr) || { dr: 0, cr: 0 };
+          d.dr += v.amount;
+          flows.set(v.dr, d);
+          const c = flows.get(v.cr) || { dr: 0, cr: 0 };
+          c.cr += v.amount;
+          flows.set(v.cr, c);
+        }
         for (const a of Store.db.accounts) {
           const bal = Store.balanceOf(a.id);
           if (a.group === 'Assets') exp.assets += bal;
           if (a.group === 'Liabilities') exp.liab += bal;
-          if (a.group === 'Income') exp.inc += bal;
-          if (a.group === 'Expenses') exp.expn += bal;
+          const f = flows.get(a.id) || { dr: 0, cr: 0 };
+          if (a.group === 'Income') {
+            exp.inc += f.cr - f.dr; // credit-normal
+            exp.brought += Number(a.opening) || 0;
+          } else if (a.group === 'Expenses') {
+            exp.expn += f.dr - f.cr; // debit-normal
+            exp.brought -= Number(a.opening) || 0;
+          }
           const isDr = (a.group === 'Assets' || a.group === 'Expenses') ? bal >= 0 : bal < 0;
           const amt = Math.abs(bal);
           if (amt === 0) continue;
@@ -256,7 +273,9 @@ app.whenReady().then(async () => {
           expense: round2(exp.expn),
           net: round2(net),
           assets: round2(exp.assets),
-          liabilities: round2(exp.liab + net)
+          // BS equity = liabilities + brought-forward nominal openings + this
+          // period's result (formerly one opening-inclusive profit figure).
+          liabilities: round2(exp.liab + exp.brought + net)
         };
       })();
 

@@ -121,6 +121,62 @@ function round2(n) {
   return n < 0 ? -Math.round(-n * 100) / 100 : Math.round(n * 100) / 100;
 }
 
+// Period-only movement of ONE account (no opening). Normal-balance signed, so
+// the same helper drives every P&L line and its totals — a reversal (debit to
+// an Income account / credit to an Expenses account) reduces the figure.
+function accountFlow(account, vouchers, range) {
+  if (!account) return 0;
+  range = range || {};
+  const from = range.from || null;
+  const to = range.to || null;
+  let dr = 0;
+  let cr = 0;
+  for (const v of vouchers) {
+    if (from && v.date < from) continue;
+    if (to && v.date > to) continue;
+    if (v.dr === account.id) dr += v.amount;
+    if (v.cr === account.id) cr += v.amount;
+  }
+  return isDebitNormal(account) ? dr - cr : cr - dr;
+}
+
+// Profit & Loss is a statement of the selected PERIOD: only vouchers dated
+// inside [from, to] count. Opening balances on Income/Expense accounts belong
+// to earlier periods and are carried straight to the Balance Sheet as
+// brought-forward profit/loss (see broughtForwardProfit below).
+function periodFigures(accounts, vouchers, range) {
+  let income = 0;
+  let expense = 0;
+  for (const a of accounts) {
+    const flow = accountFlow(a, vouchers, range);
+    if (a.group === 'Income') income += flow;
+    else if (a.group === 'Expenses') expense += flow;
+  }
+  return { income, expense, net: income - expense };
+}
+
+// Normal-balance-signed opening of nominal accounts: an Income credit opening
+// increases prior profit; an Expenses debit opening reduces it. Together with
+// earlier vouchers this is the profit brought into the current period.
+function nominalOpeningEquity(accounts) {
+  let total = 0;
+  for (const a of accounts) {
+    const op = Number(a.opening) || 0;
+    if (a.group === 'Income') total += op;
+    else if (a.group === 'Expenses') total -= op;
+  }
+  return total;
+}
+
+function broughtForwardProfit(accounts, vouchers, range) {
+  const opening = nominalOpeningEquity(accounts);
+  const from = range && range.from;
+  if (!from) return opening;
+  const before = prevDate(from);
+  if (!before) return opening;
+  return opening + periodFigures(accounts, vouchers, { to: before }).net;
+}
+
 // Indirect-method cash flow statement (AS 3 / Ind AS 7). Cash and cash
 // equivalents are Assets typed Cash/Bank. Every other account's period movement
 // is mapped to operating, investing or financing from its category, so the
@@ -137,21 +193,8 @@ function cashFlowStatement(accounts, vouchers, range) {
   const isCash = (a) => a.group === 'Assets' && isLiquidType(a.type);
   const catOf = (a) => a.category || defaultCategory(a.group, a.type);
 
-  let income = 0;
-  let expense = 0;
-  for (const a of accounts) {
-    let dr = 0;
-    let cr = 0;
-    for (const v of vouchers) {
-      if (from && v.date < from) continue;
-      if (to && v.date > to) continue;
-      if (v.dr === a.id) dr += v.amount;
-      if (v.cr === a.id) cr += v.amount;
-    }
-    if (a.group === 'Income') income += cr - dr;
-    else if (a.group === 'Expenses') expense += dr - cr;
-  }
-  const netProfit = income - expense;
+  // The cash-flow profit line is the SAME period-only figure the P&L prints.
+  const netProfit = periodFigures(accounts, vouchers, { from, to }).net;
 
   const keep = (amount) => Math.abs(amount) > 1e-9;
   const operating = [];
@@ -350,6 +393,10 @@ if (typeof module !== 'undefined' && module.exports) {
     voucherNumberPrefix,
     nextVoucherNo,
     accountBalance,
+    accountFlow,
+    periodFigures,
+    nominalOpeningEquity,
+    broughtForwardProfit,
     REPORT_GROUPS,
     CATEGORIES,
     categoriesFor,

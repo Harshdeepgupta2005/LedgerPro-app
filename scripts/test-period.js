@@ -4,8 +4,9 @@
 // Month buttons, Clear) and cross-checks every rendered report against ledger
 // core math (required here as an independent implementation) for:
 //   • Trial Balance   — as-of semantics (openings + vouchers ≤ period end)
-//   • P&L             — windowed, opening-inclusive normal-balance contract
-//   • Balance Sheet   — as-of balances, P&L A/c line, Suspense line, banner
+//   • P&L             — windowed, voucher-only figures (no opening balances)
+//   • Balance Sheet   — as-of balances, current P&L + brought-forward lines,
+//                       Suspense line, banner
 //   • Cash Flow       — ledger-core cashFlowStatement for the exact window
 //   • Dashboard cards — period P&L figures, as-of cash position
 //   • Empty-future window — every report must still render finite numbers
@@ -133,18 +134,36 @@ function openImbalance() {
 }
 
 function plExpect(from, to) {
+  // Independent expectation of the period-only P&L: only vouchers in the
+  // window, never account openings (those go to BS as brought-forward).
   let income = 0;
   let expense = 0;
-  for (const a of accountsNode) {
-    const b = balOf(a, to, from);
-    if (a.group === 'Income') income += b;
-    else if (a.group === 'Expenses') expense += b;
+  for (const x of vouchersNode) {
+    if (from && x.date < from) continue;
+    if (to && x.date > to) continue;
+    const drGroup = (accountsNode.find((a) => a.id === x.dr) || {}).group;
+    const crGroup = (accountsNode.find((a) => a.id === x.cr) || {}).group;
+    if (drGroup === 'Income') income -= x.amount;
+    if (crGroup === 'Income') income += x.amount;
+    if (drGroup === 'Expenses') expense += x.amount;
+    if (crGroup === 'Expenses') expense -= x.amount;
   }
   return {
     income: round2(income),
     expense: round2(expense),
     net: round2(income - expense),
   };
+}
+
+function broughtExpect(from) {
+  let opening = 0;
+  for (const a of accountsNode) {
+    const op = Number(a.opening) || 0;
+    if (a.group === 'Income') opening += op;
+    else if (a.group === 'Expenses') opening -= op;
+  }
+  if (!from) return round2(opening);
+  return round2(opening + plExpect(null, prevOf(from)).net);
 }
 
 const catOf = (a) =>
@@ -265,6 +284,13 @@ function readDataExpr(name) {
     })()`;
 }
 
+function readSubExpr(name) {
+  return `(() => {
+      const el = document.querySelector('[data-subtotal-${name}]');
+      return el ? el.getAttribute('data-subtotal-${name}') : null;
+    })()`;
+}
+
 app.whenReady().then(async () => {
   const deadline = Date.now() + 30000;
   while (BrowserWindow.getAllWindows().length === 0) {
@@ -351,7 +377,7 @@ app.whenReady().then(async () => {
     const sub3 = await got(EV.sub);
     collectTrue('phase3.trial.asOfLabel', sub3.includes('Sep'), sub3);
 
-    // P&L — windowed, opening-inclusive
+    // P&L — windowed, voucher-only (openings excluded)
     await got(["(() => { showView('reports', { record: false }); openReport('pl'); return 'ok'; })()"]);
     const p3 = plExpect(F3, T3);
     collect('phase3.pl.income', await data('income'), Math.max(p3.income, p3.expense));
@@ -436,6 +462,23 @@ app.whenReady().then(async () => {
       round2(accountsNode.filter((a) => a.group === 'Assets').reduce((s, a) => s + balOf(a, T3), 0))
     );
     collect('phase3.bs.equal', Math.abs(bsL3 - bsA3), 0);
+    const bsSub3 = async (n) => parseFloat(await got(readSubExpr(n))) || 0;
+    collect(
+      'phase3.bs.assetSubtotals',
+      (await bsSub3('assets-noncurrent')) +
+        (await bsSub3('assets-current-nonliquid')) +
+        (await bsSub3('assets-current-liquid')),
+      bsA3,
+      0.02
+    );
+    collect(
+      'phase3.bs.liabilitySubtotals',
+      (await bsSub3('liabilities-noncurrent')) +
+        (await bsSub3('liabilities-current')) +
+        (parseFloat(await got(readDataExpr('suspense'))) || 0),
+      bsL3,
+      0.02
+    );
 
     // Totaling rows must sit fixed at each panel's bottom (Trial-Balance
     // behaviour) — check both bars exist AND are pinned to their panel edge.
@@ -466,10 +509,14 @@ app.whenReady().then(async () => {
     const susp3 = await got(readDataExpr('suspense'));
     if (Math.abs(openImb) <= diffTol) collectTrue('phase3.bs.noSuspense', susp3 == null, String(susp3));
     else collect('phase3.bs.suspense', parseFloat(susp3), openImb, diffTol);
-    // The BS "Profit & Loss A/c" line is a POSITION: cumulative P&L through the
-    // period end (openings + every voucher ≤ to), NOT the window P&L the P&L
-    // report prints — pre-September results stay in retained earnings.
-    collect('phase3.bs.plRow', parseFloat(await got(readDataExpr('net'))), plExpect(null, T3).net, 0.005);
+    // The BS "Profit & Loss A/c" line is the CURRENT period's result — exactly
+    // the figure the P&L report prints. Nominal openings and earlier results
+    // sit on their own brought-forward line, never inside this period's P&L.
+    collect('phase3.bs.plRow', parseFloat(await got(readDataExpr('net'))), p3.net, 0.005);
+    const broughtRaw3 = await got(readDataExpr('brought'));
+    if (Math.abs(broughtExpect(F3)) <= 0.005)
+      collectTrue('phase3.bs.noBroughtRow', broughtRaw3 == null, String(broughtRaw3));
+    else collect('phase3.bs.broughtRow', parseFloat(broughtRaw3), broughtExpect(F3), 0.005);
     const bsRawBanner3 = await got(EV.banner);
     if (Math.abs(openImb) <= diffTol)
       collectTrue('phase3.bs.noBanner', bsRawBanner3 == null, `balanced book, got banner=${bsRawBanner3}`);
@@ -564,7 +611,8 @@ app.whenReady().then(async () => {
       thisM && thisM.from === wantThis.from && thisM.to === wantThis.to,
       JSON.stringify(thisM)
     );
-    // as-of end-of-month = full history; PL = current-month flows + openings.
+    // as-of end-of-month = full history; PL = current-month vouchers only
+    // (openings stay on the Balance Sheet's brought-forward line).
     // Same T-shaped contract: panel bars balance on the heavier side; net row
     // carries the signed net.
     await got(["(() => { showView('reports', { record: false }); openReport('pl'); return 'ok'; })()"]);

@@ -1,24 +1,33 @@
 // Report-aggregation contract tests.
 //
 // views.js renders the trial balance, P&L, balance sheet and cash flow from
-// ledger-core primitives (accountBalance, round2, cashFlowStatement). These
-// tests replicate that exact aggregation on hand-computed fixtures and assert
-// the invariants an accountant takes for granted, so a future edit in
-// views.js/ledger-core.js cannot silently break a statement's arithmetic:
+// ledger-core primitives. These tests replicate that exact aggregation on
+// hand-computed fixtures and assert the invariants an accountant takes for
+// granted:
 //   1. a trial balance must balance (total debits == total credits),
-//   2. balance sheet identity  assets == liabilities + profit,
-//   3. the P&L net the P&L prints is THE profit the BS capital line uses,
-//   4. the cash-flow statement reconciles: (A+B+C) == change == closing-opening.
+//   2. the P&L counts ONLY vouchers inside the selected period — no openings,
+//   3. nominal openings and earlier results go to the Balance Sheet as
+//      brought-forward profit/loss, so assets == liabilities + brought + profit,
+//   4. the cash-flow profit line is that same period-only P&L net, and the
+//      statement reconciles: (A+B+C) == change == closing-opening.
 //
-// The fixture deliberately puts a non-zero OPENING on an income account —
-// the exact case the former flows-only P&L arithmetic got wrong (it ignored
-// openings, so 1-3 all broke while every seeded book still passed).
+// The fixture deliberately puts a non-zero OPENING on an income account: it
+// must never leak into the current period's P&L, but it must still show up on
+// the Balance Sheet.
+
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const core = require('../js/ledger-core.js');
-
-const { accountBalance, round2, cashFlowStatement } = core;
+const {
+  accountBalance,
+  accountFlow,
+  periodFigures,
+  nominalOpeningEquity,
+  broughtForwardProfit,
+  round2,
+  cashFlowStatement,
+} = core;
 
 const ACC = (id, group, opening, extra = {}) => ({ id, group, opening, type: 'Other', ...extra });
 
@@ -35,13 +44,15 @@ function fixtureAccounts() {
 }
 
 const FIXTURE_VOUCHERS = [
-  // rent paid in cash
+  // rent paid in cash (January)
   { id: 'v1', dr: 'acc-rent', cr: 'acc-cash', amount: 100, date: '2026-01-05', type: 'Payment' },
-  // cash sale
+  // cash sale (February)
   { id: 'v2', dr: 'acc-cash', cr: 'acc-sales', amount: 200, date: '2026-02-05', type: 'Receipt' },
   // asset-to-asset movement (must not disturb any of the four totals)
   { id: 'v3', dr: 'acc-cash', cr: 'acc-cash', amount: 0, date: '2026-03-01', type: 'Contra' },
 ];
+
+const FEB = { from: '2026-02-01', to: '2026-02-28' };
 
 function expectedBalances(accounts, vouchers, opts) {
   const bal = {};
@@ -81,80 +92,101 @@ test('trial balance balances even with an opening on an income account', () => {
   assert.ok(Math.abs(dr - cr) <= 0.01, 'trial balance must balance');
 });
 
-test('balance sheet identity holds when income accounts carry openings', () => {
+test('P&L counts only the selected period — openings stay off the statement', () => {
   const accounts = fixtureAccounts();
   const vouchers = FIXTURE_VOUCHERS;
-  const bals = expectedBalances(accounts, vouchers);
 
-  // plFigures contract: normal-balance sums incl. opening, rounded once
-  let income = 0;
-  let expense = 0;
-  for (const a of accounts) {
-    if (a.group === 'Income') income += bals[a.id];
-    else if (a.group === 'Expenses') expense += bals[a.id];
-  }
-  const profit = round2(income - expense);
+  // All time: sale 200 (NOT 250 — the 50 opening is prior-period), rent 100.
+  assert.deepEqual(periodFigures(accounts, vouchers), { income: 200, expense: 100, net: 100 });
+  assert.deepEqual(periodFigures(accounts, vouchers, null), { income: 200, expense: 100, net: 100 });
+
+  // February window: only the 200 cash sale; January's rent is not included.
+  assert.deepEqual(periodFigures(accounts, vouchers, FEB), { income: 200, expense: 0, net: 200 });
+
+  // January window: only the 100 rent expense, shown as a negative net.
+  assert.deepEqual(periodFigures(accounts, vouchers, { from: '2026-01-01', to: '2026-01-31' }), {
+    income: 0,
+    expense: 100,
+    net: -100,
+  });
+
+  // Future window with no vouchers is broken-even, not opening-driven.
+  assert.deepEqual(periodFigures(accounts, vouchers, { from: '2031-01-01', to: '2031-01-31' }), {
+    income: 0,
+    expense: 0,
+    net: 0,
+  });
+});
+
+test('accountFlow matches the P&L line and handles reversals', () => {
+  const accounts = fixtureAccounts();
+  const vouchers = [
+    ...FIXTURE_VOUCHERS,
+    // A sales return in February reduces the month's income.
+    { id: 'v4', dr: 'acc-sales', cr: 'acc-cash', amount: 25, date: '2026-02-10', type: 'Receipt' },
+  ];
+
+  const sales = accounts.find((a) => a.group === 'Income');
+  const rent = accounts.find((a) => a.group === 'Expenses');
+  assert.equal(accountFlow(sales, vouchers, FEB), 175); // 200 credit − 25 debit
+  assert.equal(accountFlow(rent, vouchers, FEB), 0);
+
+  const figs = periodFigures(accounts, vouchers, FEB);
+  assert.equal(figs.income, accountFlow(sales, vouchers, FEB));
+  assert.equal(figs.expense, accountFlow(rent, vouchers, FEB));
+  assert.equal(figs.net, 175);
+  assert.equal(accountFlow(null, vouchers, FEB), 0);
+});
+
+test('brought-forward profit carries openings AND earlier periods to the Balance Sheet', () => {
+  const accounts = fixtureAccounts();
+  const vouchers = FIXTURE_VOUCHERS;
+
+  assert.equal(nominalOpeningEquity(accounts), 50); // Sales opening only
+  assert.equal(broughtForwardProfit(accounts, vouchers), 50); // all time → openings only
+  // February: 50 opening + January's ₹100 rent = −50 brought into the period.
+  assert.equal(broughtForwardProfit(accounts, vouchers, FEB), -50);
+  // An Expenses opening reduces brought-forward profit just like an expense.
+  const withExpenseOpening = accounts.map((a) =>
+    a.group === 'Expenses' ? { ...a, opening: 20 } : a
+  );
+  assert.equal(nominalOpeningEquity(withExpenseOpening), 30);
+  assert.equal(broughtForwardProfit(withExpenseOpening, vouchers, FEB), -70);
+});
+
+test('balance sheet identity holds with period-only profit + brought-forward', () => {
+  const accounts = fixtureAccounts();
+  const vouchers = FIXTURE_VOUCHERS;
+
+  const bals = expectedBalances(accounts, vouchers);
   const assets = round2(accounts.filter((a) => a.group === 'Assets').reduce((s, a) => s + bals[a.id], 0));
   const liabilities = round2(
     accounts.filter((a) => a.group === 'Liabilities').reduce((s, a) => s + bals[a.id], 0)
   );
 
-  assert.equal(income, 250); // 50 opening + 200 cash sale
-  assert.equal(expense, 100);
-  assert.equal(profit, 150);
-  assert.equal(assets, 450); // 350 opening + 200 - 100
-  assert.equal(liabilities, 300);
-  assert.ok(
-    Math.abs(assets - (liabilities + profit)) <= 0.01,
-    `BS identity broke: assets ${assets} != liabilities ${liabilities} + profit ${profit}`
+  // All time: brought 50 + current profit 100 = the full nominal effect (150).
+  const allTime = periodFigures(accounts, vouchers);
+  assert.equal(round2(broughtForwardProfit(accounts, vouchers) + allTime.net), 150);
+  assert.equal(round2(liabilities + 50 + allTime.net), assets); // 300 + 50 + 100 = 450
+
+  // February window: −50 brought + 200 current profit = the same 150 position.
+  const feb = periodFigures(accounts, vouchers, FEB);
+  assert.equal(round2(broughtForwardProfit(accounts, vouchers, FEB) + feb.net), 150);
+  assert.equal(
+    round2(liabilities + broughtForwardProfit(accounts, vouchers, FEB) + feb.net),
+    round2(
+      accounts
+        .filter((a) => a.group === 'Assets')
+        .reduce((s, a) => s + accountBalance(vouchers, a, { to: FEB.to }), 0)
+    )
   );
-
-  // Regression guard for the OLD flows-only arithmetic (openings ignored):
-  // it would compute profit = 200 − 100 = 100 here, breaking the identity by
-  // exactly the sales opening (50). The correct figure is 150.
-  assert.equal(profit, 150);
 });
 
-test('P&L net and BS profit are one figure (plFigures contract, non-null fields)', () => {
-  const accounts = fixtureAccounts();
-  const vouchers = FIXTURE_VOUCHERS;
-  const bals = expectedBalances(accounts, vouchers);
-
-  const fromPL = (() => {
-    let income = 0;
-    let expense = 0;
-    for (const a of accounts) {
-      if (a.group === 'Income') income += bals[a.id];
-      else if (a.group === 'Expenses') expense += bals[a.id];
-    }
-    return round2(income - expense);
-  })();
-  // Whatever path computes "profit" downstream must land on the same value.
-  assert.equal(fromPL, 150);
-  assert.ok(Number.isFinite(fromPL));
-});
-
-test('cash flow reconciles: A+B+C == cash change == closing - opening', () => {
-  const accounts = fixtureAccounts();
-  const vouchers = FIXTURE_VOUCHERS;
-  const cf = cashFlowStatement(accounts, vouchers, null);
-
-  const cashAccounts = accounts.filter((a) => a.group === 'Assets' && a.type === 'Cash');
-  const opening = round2(cashAccounts.reduce((s, a) => s + (Number(a.opening) || 0), 0));
-  const closing = round2(cashAccounts.reduce((s, a) => s + accountBalance(vouchers, a), 0));
-
-  assert.equal(cf.balanced, true);
-  assert.equal(opening, 350);
-  assert.equal(closing, 450);
-  assert.equal(round2(cf.cfo + cf.cfi + cf.cff), round2(cf.cashChange));
-  assert.equal(round2(cf.cashChange), round2(closing - opening));
-});
-
-test('balance sheet: P&L effect is explicit and the sheet balances via suspense', () => {
+test('balance sheet exposes the opening gap via suspense (split profit rows intact)', () => {
   // Deliberately UNBALANCED opening set: cash opens at 300 instead of 350, so
-  // the book is short by exactly 50 (like real books that were started with
-  // partial openings). The BS presentation contract is:
-  //   liabilities + Profit&Loss A/c + Opening Difference (Suspense) == assets
+  // the book is short by exactly 50 (like real books started with partial
+  // openings). The BS presentation contract is:
+  //   liabilities + brought-forward + current P&L + Opening Difference == assets
   const accounts = fixtureAccounts().map((a) => (a.id === 'acc-cash' ? { ...a, opening: 300 } : a));
   const vouchers = FIXTURE_VOUCHERS;
   const bals = expectedBalances(accounts, vouchers);
@@ -163,32 +195,44 @@ test('balance sheet: P&L effect is explicit and the sheet balances via suspense'
   const liabilities = round2(
     accounts.filter((a) => a.group === 'Liabilities').reduce((s, a) => s + bals[a.id], 0)
   );
-  let income = 0;
-  let expense = 0;
-  for (const a of accounts) {
-    if (a.group === 'Income') income += bals[a.id];
-    else if (a.group === 'Expenses') expense += bals[a.id];
-  }
-  const profit = round2(income - expense); // the P&L the statement prints
-  const suspense = round2(assets - round2(liabilities + profit)); // the one-line gap
+  const brought = round2(broughtForwardProfit(accounts, vouchers));
+  const profit = periodFigures(accounts, vouchers).net;
+  const suspense = round2(assets - round2(liabilities + brought + profit));
 
   assert.equal(assets, 400);
-  assert.equal(profit, 150); // P&L effect intact and explicit in the sheet
+  assert.equal(brought, 50); // carried in full, never inside the P&L
+  assert.equal(profit, 100); // current-period figure intact and explicit
   assert.equal(suspense, -50); // exactly the opening gap (Tally-style line)
+  assert.equal(round2(liabilities + brought + profit + suspense), assets);
 
-  // The sheet must fully balance once the suspense line is added.
-  const rightTotal = round2(liabilities + profit + suspense);
-  assert.ok(
-    Math.abs(rightTotal - assets) <= 0.01,
-    `BS must balance: right panel ${rightTotal} != assets ${assets}`
-  );
-
-  // And the suspense figure must equal the opening-set imbalance itself —
-  // vouchers are self-balancing, so nothing else can produce this gap.
   let openImb = 0;
-  for (const a of accounts) {
-    const op = round2(Number(a.opening) || 0);
-    openImb += core.isDebitNormal(a) ? op : -op;
-  }
+  for (const a of accounts) openImb += core.isDebitNormal(a) ? Number(a.opening) || 0 : -(Number(a.opening) || 0);
   assert.equal(round2(openImb), -50);
+});
+
+test('cash flow uses the P&L profit line and reconciles (all time and windowed)', () => {
+  const accounts = fixtureAccounts();
+  const vouchers = FIXTURE_VOUCHERS;
+  const cashAccounts = accounts.filter((a) => a.group === 'Assets' && a.type === 'Cash');
+
+  for (const range of [null, FEB]) {
+    const cf = cashFlowStatement(accounts, vouchers, range);
+    const from = range ? range.from : null;
+    const to = range ? range.to : null;
+    const opening = round2(
+      cashAccounts.reduce(
+        (s, a) =>
+          s + (from ? accountBalance(vouchers, a, { to: core.prevDate(from) }) : Number(a.opening) || 0),
+        0
+      )
+    );
+    const closing = round2(
+      cashAccounts.reduce((s, a) => s + accountBalance(vouchers, a, to ? { to } : {}), 0)
+    );
+
+    assert.equal(cf.netProfit, periodFigures(accounts, vouchers, range).net);
+    assert.equal(cf.balanced, true);
+    assert.equal(round2(cf.cfo + cf.cfi + cf.cff), round2(cf.cashChange));
+    assert.equal(round2(cf.cashChange), round2(closing - opening));
+  }
 });

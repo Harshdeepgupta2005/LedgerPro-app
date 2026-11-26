@@ -2,6 +2,20 @@
 
 All notable changes to LedgerPro are documented here. Semantic versioning.
 
+## [1.7.6] - 2026-11-26
+
+### Added
+
+- **Balance Sheet category subtotals** — the Assets panel now groups accounts into **Non-Current Assets**, **Current Non-Liquid Assets** and **Current Liquid Assets**; the Liabilities & Equity panel groups them into **Non-Current Liability** and **Current Liability**. Each group renders its own subtotal, and the group subtotals still add up to the panel grand totals.
+- "Current Liquid Assets" uses the raw Cash/Bank account type (not the editable liquid flag), so stale flags on receivables cannot overstate cash.
+
+## [1.7.5] - 2026-11-26
+
+### Changed
+
+- **Profit & Loss now shows only the selected period** — Income/Expense openings and earlier-period results no longer inflate the current period's income, expenses or net profit. P&L rows and totals share one period-only calculation, and the dashboard's period cards follow it. The cash-flow statement's profit line uses the same figure.
+- **Balance Sheet carries prior-period equity explicitly** — a new "Brought-forward profit/loss" row sits next to the current-period "Profit & Loss A/c" row, so the sheet still balances while the P&L answers exactly how much was earned and spent in the chosen window.
+
 ## [1.7.4] - 2026-11-12
 
 ### Fixed
