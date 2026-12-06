@@ -1172,33 +1172,21 @@ function num2(n) {
 
 function renderTrialBalance() {
   const range = asOfRange();
-  const accounts = Store.db.accounts.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const tb = trialBalanceBreakdown(Store.db.accounts, Store.db.vouchers, range);
 
-  let debitTotal = 0;
-  let creditTotal = 0;
-
-  const rows = accounts
-    .map((a) => {
-      const bal = Store.balanceOf(a.id, range);
-      // Same displayed-zero rule as the P&L and Balance Sheet lists: hide any
-      // row that prints as ₹0.00 so totals consist solely of listed rows.
-      if (round2(bal) === 0) return '';
-      const debitNormal = isDebitNormal(a);
-      const isDr = debitNormal ? bal >= 0 : bal < 0;
-      const amount = Math.abs(round2(bal));
-      if (isDr) debitTotal += amount;
-      else creditTotal += amount;
-      return `
-        <tr>
-          <td class="t-particulars">${esc(a.name)}</td>
-          <td class="num">${isDr ? fmt(amount) : '—'}</td>
-          <td class="num">${isDr ? '—' : fmt(amount)}</td>
-        </tr>`;
-    })
+  const rows = tb.rows
+    .map(
+      (r) => `
+        <tr class="rpt-drill-row" data-report-account="${attr(r.id)}" title="Open ${attr(r.name)} ledger">
+          <td class="t-particulars">${esc(r.name)}</td>
+          <td class="num">${r.debit ? fmt(r.amount) : '—'}</td>
+          <td class="num">${r.debit ? '—' : fmt(r.amount)}</td>
+        </tr>`
+    )
     .join('');
 
-  const drTotal = round2(debitTotal);
-  const crTotal = round2(creditTotal);
+  const drTotal = tb.drTotal;
+  const crTotal = tb.crTotal;
 
   // Out-of-balance surface, top of the report (task: "difference must display
   // at the top"). Vouchers can never create a dr≠cr gap — each posts equal
@@ -1232,7 +1220,7 @@ function renderTrialBalance() {
             ${rows || '<tr><td colspan="3" class="rpt-empty">No accounts with balance</td></tr>'}
           </tbody>
           <tfoot>
-            <tr class="rpt-grand" data-total-dr="${num2(drTotal)}" data-total-cr="${num2(crTotal)}">
+            <tr class="rpt-grand rpt-drill-row" data-total-dr="${num2(drTotal)}" data-total-cr="${num2(crTotal)}" data-drill="trial-total" title="Click to see the accounts behind these totals.">
               <td>Total</td>
               <td class="num">${fmt(drTotal)}</td>
               <td class="num">${fmt(crTotal)}</td>
@@ -1277,10 +1265,16 @@ function renderPLStatement() {
     .sort((a, b) => a.a.name.localeCompare(b.a.name));
 
   const expRows = expenseList
-    .map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.bal)}</td></tr>`)
+    .map(
+      (x) =>
+        `<tr class="rpt-drill-row" data-report-account="${attr(x.a.id)}" title="Open ${attr(x.a.name)} ledger"><td>${esc(x.a.name)}</td><td class="num">${fmt(x.bal)}</td></tr>`
+    )
     .join('');
   const incRows = incomeList
-    .map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.bal)}</td></tr>`)
+    .map(
+      (x) =>
+        `<tr class="rpt-drill-row" data-report-account="${attr(x.a.id)}" title="Open ${attr(x.a.name)} ledger"><td>${esc(x.a.name)}</td><td class="num">${fmt(x.bal)}</td></tr>`
+    )
     .join('');
 
   // T-shaped presentation: the lighter side carries a single Net row "after
@@ -1291,7 +1285,7 @@ function renderPLStatement() {
   const grand = round2(Math.max(incTotal, expTotal));
   const netRow = brokeEven
     ? ''
-    : `<tr class="rpt-subtotal" data-total-net="${num2(profit)}">
+    : `<tr class="rpt-subtotal rpt-drill-row" data-total-net="${num2(profit)}" data-drill="pl-net" title="Click to see the income and expenses behind net ${profit >= 0 ? 'profit' : 'loss'}.">
         <td>Net ${profit >= 0 ? 'Profit' : 'Loss'}</td>
         <td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${fmt(Math.abs(profit))}</td>
       </tr>`;
@@ -1393,8 +1387,12 @@ function renderBalanceSheet() {
 
   const sumRows = (rows) => rows.reduce((s, x) => s + x.amt, 0);
   const amountRows = (rows) =>
-    rows.map((x) => `<tr><td>${esc(x.a.name)}</td><td class="num">${fmt(x.amt)}</td></tr>`).join('') ||
-    '<tr><td colspan="2" class="rpt-empty">No accounts</td></tr>';
+    rows
+      .map(
+        (x) =>
+          `<tr class="rpt-drill-row" data-report-account="${attr(x.a.id)}" title="Open ${attr(x.a.name)} ledger"><td>${esc(x.a.name)}</td><td class="num">${fmt(x.amt)}</td></tr>`
+      )
+      .join('') || '<tr><td colspan="2" class="rpt-empty">No accounts</td></tr>';
 
   const groupSection = (title, rows, subtotal, key, extraRows = '') => `
               <tr class="rpt-group-head"><td colspan="2">${title}</td></tr>
@@ -1430,14 +1428,14 @@ function renderBalanceSheet() {
   const broughtRow =
     Math.abs(brought) >= 0.005
       ? `
-              <tr class="rpt-subtotal" data-total-brought="${num2(brought)}" title="Nominal openings plus results before this period. Excluded from the current P&amp;L.">
+              <tr class="rpt-subtotal rpt-drill-row" data-total-brought="${num2(brought)}" data-drill="brought" title="Click to see the accounts behind this figure. Nominal openings plus results before this period. Excluded from the current P&amp;L.">
                 <td>Brought-forward ${brought >= 0 ? 'profit' : 'loss'}</td>
                 <td class="num ${brought < 0 ? 'text-red' : ''}">${fmt(brought)}</td>
               </tr>`
       : '';
 
   const plRow = `
-              <tr class="rpt-subtotal" data-total-net="${num2(profit)}">
+              <tr class="rpt-subtotal rpt-drill-row" data-total-net="${num2(profit)}" data-drill="pl-net" title="Click to see the income and expenses behind this period's ${profit >= 0 ? 'profit' : 'loss'}.">
                 <td>Profit &amp; Loss A/c (current period ${profit >= 0 ? 'profit' : 'loss'})</td>
                 <td class="num ${profit < 0 ? 'text-red' : ''}">${fmt(profit)}</td>
               </tr>`;
@@ -1506,6 +1504,193 @@ function renderBalanceSheet() {
         </div>
       </div>
     </div>`;
+}
+
+// Shared Tally-style drill-down used by every report. Account lines open their
+// ledger; aggregate lines call openDrilldown() with the exact items behind the
+// printed figure. Keeping one panel means the interaction (and Esc) is identical
+// across Trial Balance, P&L, Balance Sheet and Cash Flow.
+function drillRowHTML(x, section) {
+  const link = x.id ? `data-report-account="${attr(x.id)}"` : '';
+  const title = x.id ? ` title="Open ${attr(x.name)} ledger"` : '';
+  const sec = section ? ` data-drill-section="${attr(section)}"` : '';
+  return `
+    <tr class="${x.id ? 'rpt-drill-row' : ''}" ${link} data-amount="${num2(x.amount)}"${sec}${title}>
+      <td>${esc(x.name)}</td>
+      <td>${x.group ? `<span class="badge badge-${badgeClass(x.group)}">${esc(x.group)}</span>` : ''}</td>
+      <td class="num ${x.amount < 0 ? 'text-red' : ''}">${fmt(x.amount)}</td>
+    </tr>`;
+}
+
+function renderDrilldown(cfg) {
+  const section = (s) => {
+    const rows =
+      s.sort === false ? s.rows.slice() : s.rows.slice().sort((x, y) => x.name.localeCompare(y.name));
+    if (!rows.length) return '';
+    return `<tr class="rpt-group-head"><td colspan="3">${esc(s.title)}</td></tr>${rows.map((x) => drillRowHTML(x, s.key)).join('')}`;
+  };
+  const body = (cfg.sections || []).map(section).join('');
+  $('#drillTitle').textContent = cfg.title;
+  $('#drillSub').textContent = cfg.sub || '';
+  $('#drillNote').innerHTML = cfg.note || '';
+  $('#drillBody').innerHTML = body || '<tr><td colspan="3" class="rpt-empty">Nothing to show</td></tr>';
+  $('#drillTotal').innerHTML = (cfg.summary || [])
+    .map(
+      (s) =>
+        `<div class="drill-total-row" data-drill-total="${num2(s.amount)}"><span>${esc(s.label)}</span><span class="num ${s.amount < 0 ? 'text-red' : ''}">${fmt(s.amount)}</span></div>`
+    )
+    .join('');
+  openModal('drillModal');
+}
+
+function broughtDrilldown(range) {
+  const from = range ? range.from : null;
+  const breakdown = broughtForwardBreakdown(Store.db.accounts, Store.db.vouchers, range || {});
+  const total = round2(breakdown.total);
+  const label = total >= 0 ? 'profit' : 'loss';
+  return {
+    title: `Brought-forward ${label}`,
+    sub: from
+      ? `Nominal openings + results before ${fmtDate(from)}`
+      : 'Nominal (Income & Expenses) opening balances',
+    note: from
+      ? 'These Income and Expenses items are carried straight into equity. They are <strong>not</strong> part of the current period’s Profit &amp; Loss. Click any line to open its ledger.'
+      : 'No reporting period is selected, so brought forward is simply the nominal (Income &amp; Expenses) opening balances. Click any line to open its ledger.',
+    sections: [
+      { key: 'opening', title: 'Opening balances', rows: breakdown.opening },
+      ...(from ? [{ key: 'prior', title: `Results before ${fmtDate(from)}`, rows: breakdown.prior }] : []),
+    ],
+    summary: [{ label: `Total brought-forward ${label}`, amount: total }],
+  };
+}
+
+function plNetDrilldown(range) {
+  const b = profitLossBreakdown(Store.db.accounts, Store.db.vouchers, range || {});
+  const net = round2(b.net);
+  const label = net >= 0 ? 'profit' : 'loss';
+  return {
+    title: `Net ${label}`,
+    sub: range ? `Income and expenses for ${periodLabel()}` : 'Income and expenses, all time',
+    note: 'Income adds to profit and expenses subtract, so these lines add up to the net figure the report prints. Click any line to open its ledger.',
+    sections: [
+      { key: 'income', title: 'Income', rows: b.income },
+      { key: 'expense', title: 'Expenses', rows: b.expense.map((x) => ({ ...x, amount: -x.amount })) },
+    ],
+    summary: [{ label: `Net ${label}`, amount: net }],
+  };
+}
+
+function trialDrilldown(range) {
+  const tb = trialBalanceBreakdown(Store.db.accounts, Store.db.vouchers, range || {});
+  return {
+    title: 'Trial Balance total',
+    sub: state.period ? `As on ${fmtDate(state.period.to)}` : 'All time',
+    note: 'Every account with a balance, split by the side it falls on. Click any line to open its ledger.',
+    sections: [
+      { key: 'debit', title: 'Debit balances', rows: tb.debit },
+      { key: 'credit', title: 'Credit balances', rows: tb.credit },
+    ],
+    summary: [
+      { label: 'Total debit', amount: tb.drTotal },
+      { label: 'Total credit', amount: tb.crTotal },
+    ],
+  };
+}
+
+function cashAccountRows(range, side) {
+  const from = range ? range.from : null;
+  const to = range ? range.to : null;
+  const before = from ? prevDate(from) : null;
+  return Store.db.accounts
+    .filter((a) => a.group === 'Assets' && isLiquidType(a.type))
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      group: a.group,
+      amount: round2(
+        side === 'open'
+          ? before
+            ? Store.balanceOf(a.id, { to: before })
+            : Number(a.opening) || 0
+          : Store.balanceOf(a.id, to ? { to } : {})
+      ),
+    }))
+    .filter((x) => x.amount !== 0);
+}
+
+const CF_GROUP_LABEL = {
+  operating: 'Daily Transactions',
+  investing: 'Purchases & Deposits',
+  financing: 'Loans & Borrowings',
+};
+
+function cfGroupDrilldown(kind, range) {
+  const cf = cashFlowStatement(Store.db.accounts, Store.db.vouchers, range || {});
+  let rows = kind === 'operating' ? cf.operating : kind === 'investing' ? cf.investing : cf.financing;
+  // Daily Transactions also carries the P&L profit line above its working-
+  // capital movements; include it so the items add up to the printed total.
+  if (kind === 'operating')
+    rows = [{ name: 'Profit from Income & Expenses', amount: round2(cf.netProfit) }, ...(rows || [])];
+  const total = kind === 'operating' ? cf.cfo : kind === 'investing' ? cf.cfi : cf.cff;
+  const label = CF_GROUP_LABEL[kind] || 'Cash movement';
+  return {
+    title: `Total from ${label}`,
+    sub: periodLabel(),
+    note: 'The account movements behind this total. Click any line to open its ledger.',
+    sections: [{ key: kind, title: label, rows: rows || [], sort: kind !== 'operating' }],
+    summary: [{ label: `Total from ${label}`, amount: round2(total) }],
+  };
+}
+
+function cfNetDrilldown(range) {
+  const cf = cashFlowStatement(Store.db.accounts, Store.db.vouchers, range || {});
+  const rows = [
+    { name: CF_GROUP_LABEL.operating, amount: round2(cf.cfo) },
+    { name: CF_GROUP_LABEL.investing, amount: round2(cf.cfi) },
+    { name: CF_GROUP_LABEL.financing, amount: round2(cf.cff) },
+  ];
+  return {
+    title: 'Total change in cash',
+    sub: periodLabel(),
+    note: 'The three activity totals that make up the change in cash.',
+    sections: [{ key: 'groups', title: 'Activities', rows, sort: false }],
+    summary: [{ label: 'Total change in cash', amount: round2(cf.netCash) }],
+  };
+}
+
+function cfCashDrilldown(side, range) {
+  const rows = cashAccountRows(range, side);
+  const label = side === 'open' ? 'Opening Cash & Bank Balances' : 'Total Cash & Bank (Closing)';
+  return {
+    title: label,
+    sub: periodLabel(),
+    note: 'The Cash and Bank accounts behind this figure. Click any line to open its ledger.',
+    sections: [{ key: side, title: 'Cash & Bank accounts', rows }],
+    summary: [{ label, amount: round2(rows.reduce((s, x) => s + x.amount, 0)) }],
+  };
+}
+
+function cfProfitDrilldown(range) {
+  const cfg = plNetDrilldown(range);
+  const amount = cfg.summary[0].amount;
+  return {
+    ...cfg,
+    title: 'Profit from Income & Expenses',
+    summary: [{ label: 'Profit from Income & Expenses', amount }],
+  };
+}
+
+function openDrilldown(kind, value) {
+  let cfg;
+  if (kind === 'brought') cfg = broughtDrilldown(reportRange());
+  else if (kind === 'pl-net') cfg = plNetDrilldown(reportRange());
+  else if (kind === 'trial-total') cfg = trialDrilldown(asOfRange());
+  else if (kind === 'cf-group') cfg = cfGroupDrilldown(value, reportRange());
+  else if (kind === 'cf-net') cfg = cfNetDrilldown(reportRange());
+  else if (kind === 'cf-open') cfg = cfCashDrilldown('open', reportRange());
+  else if (kind === 'cf-close') cfg = cfCashDrilldown('close', reportRange());
+  else if (kind === 'cf-profit') cfg = cfProfitDrilldown(reportRange());
+  if (cfg) renderDrilldown(cfg);
 }
 
 function filteredRegister() {
@@ -1629,34 +1814,20 @@ function renderCashFlowStatementImproved() {
   );
   const closingCash = round2(cashAccounts.reduce((s, a) => s + Store.balanceOf(a.id, to ? { to } : {}), 0));
 
-  // Build operating activities rows from cashFlowStatement results
-  const opRows =
-    (cf.operating || [])
+  // Activity detail lines are individual accounts: clicking one opens its
+  // ledger. The group names are calc-only labels — nothing technical prints on
+  // the statement; every total gets a plain, everyday description instead.
+  const activityRows = (lines) =>
+    (lines || [])
       .map(
         (l) =>
-          `<tr><td class="rpt-part">${esc(l.name)}</td><td class="num ${l.amount < 0 ? 'text-red' : ''}">${fmt(l.amount)}</td></tr>`
+          `<tr class="rpt-drill-row" data-report-account="${attr(l.id)}" title="Open ${attr(l.name)} ledger"><td class="rpt-part">${esc(l.name)}</td><td class="num ${l.amount < 0 ? 'text-red' : ''}">${fmt(l.amount)}</td></tr>`
       )
       .join('') || '<tr><td colspan="2" class="rpt-empty">No entries</td></tr>';
 
-  // Build investing activities rows. The group names are calc-only labels —
-  // nothing technical prints on the statement; every total gets a plain,
-  // everyday description instead.
-  const invRows =
-    (cf.investing || [])
-      .map(
-        (l) =>
-          `<tr><td class="rpt-part">${esc(l.name)}</td><td class="num ${l.amount < 0 ? 'text-red' : ''}">${fmt(l.amount)}</td></tr>`
-      )
-      .join('') || '<tr><td colspan="2" class="rpt-empty">No entries</td></tr>';
-
-  // Build financing activities rows
-  const finRows =
-    (cf.financing || [])
-      .map(
-        (l) =>
-          `<tr><td class="rpt-part">${esc(l.name)}</td><td class="num ${l.amount < 0 ? 'text-red' : ''}">${fmt(l.amount)}</td></tr>`
-      )
-      .join('') || '<tr><td colspan="2" class="rpt-empty">No entries</td></tr>';
+  const opRows = activityRows(cf.operating);
+  const invRows = activityRows(cf.investing);
+  const finRows = activityRows(cf.financing);
 
   // Same two-panel format as the Balance Sheet and the P&L: the left panel is
   // the movement itself — the detail lines with each group's plain total after
@@ -1671,28 +1842,28 @@ function renderCashFlowStatementImproved() {
           <div class="rpt-bs-head"><span>Cash Movement</span><span>Amount</span></div>
           <table class="rpt-bs-table">
             <tbody>
-              <tr>
+              <tr class="rpt-drill-row" data-drill="cf-profit" title="Click to see the income and expenses behind this figure.">
                 <td class="rpt-part">Profit from Income &amp; Expenses</td>
                 <td class="num ${cf.netProfit < 0 ? 'text-red' : ''}" data-total-plnet="${num2(cf.netProfit)}">${fmt(cf.netProfit)}</td>
               </tr>
               ${opRows}
-              <tr class="rpt-subtotal" data-total-cfo="${num2(cf.cfo)}">
+              <tr class="rpt-subtotal rpt-drill-row" data-total-cfo="${num2(cf.cfo)}" data-drill="cf-group" data-drill-value="operating" title="Click to see the accounts behind this total.">
                 <td>Total from Daily Transactions</td>
                 <td class="num ${cf.cfo < 0 ? 'text-red' : ''}">${fmt(cf.cfo)}</td>
               </tr>
               ${invRows}
-              <tr class="rpt-subtotal" data-total-cfi="${num2(cf.cfi)}">
+              <tr class="rpt-subtotal rpt-drill-row" data-total-cfi="${num2(cf.cfi)}" data-drill="cf-group" data-drill-value="investing" title="Click to see the accounts behind this total.">
                 <td>Total from Purchases &amp; Deposits</td>
                 <td class="num ${cf.cfi < 0 ? 'text-red' : ''}">${fmt(cf.cfi)}</td>
               </tr>
               ${finRows}
-              <tr class="rpt-subtotal" data-total-cff="${num2(cf.cff)}">
+              <tr class="rpt-subtotal rpt-drill-row" data-total-cff="${num2(cf.cff)}" data-drill="cf-group" data-drill-value="financing" title="Click to see the accounts behind this total.">
                 <td>Total from Loans &amp; Borrowings</td>
                 <td class="num ${cf.cff < 0 ? 'text-red' : ''}">${fmt(cf.cff)}</td>
               </tr>
             </tbody>
           </table>
-          <div class="rpt-bs-totals" data-total-netcash="${num2(cf.netCash)}" title="Added together: Daily Transactions + Purchases & Deposits + Loans & Borrowings (${fmt(cf.cfo)} ${cf.cfi < 0 ? '−' : '+'} ${fmt(Math.abs(cf.cfi))} ${cf.cff < 0 ? '−' : '+'} ${fmt(Math.abs(cf.cff))})">
+          <div class="rpt-bs-totals" data-total-netcash="${num2(cf.netCash)}" data-drill="cf-net" title="Added together: Daily Transactions + Purchases & Deposits + Loans & Borrowings (${fmt(cf.cfo)} ${cf.cfi < 0 ? '−' : '+'} ${fmt(Math.abs(cf.cfi))} ${cf.cff < 0 ? '−' : '+'} ${fmt(Math.abs(cf.cff))})">
             <span>Total Change in Cash</span><span class="num ${cf.netCash < 0 ? 'text-red' : ''}">${fmt(cf.netCash)}</span>
           </div>
         </div>
@@ -1700,17 +1871,17 @@ function renderCashFlowStatementImproved() {
           <div class="rpt-bs-head"><span>Cash &amp; Bank</span><span>Amount</span></div>
           <table class="rpt-bs-table">
             <tbody>
-              <tr data-total-cash-open="${num2(openingCash)}">
+              <tr class="rpt-drill-row" data-total-cash-open="${num2(openingCash)}" data-drill="cf-open" title="Click to see the Cash and Bank accounts behind this opening balance.">
                 <td class="rpt-part">Opening Cash &amp; Bank Balances</td>
                 <td class="num">${fmt(openingCash)}</td>
               </tr>
-              <tr>
+              <tr class="rpt-drill-row" data-drill="cf-net" title="Click to see the activity totals behind the change in cash.">
                 <td class="rpt-part">Net Change in Cash</td>
                 <td class="num ${cf.netCash < 0 ? 'text-red' : ''}">${fmt(cf.netCash)}</td>
               </tr>
             </tbody>
           </table>
-          <div class="rpt-bs-totals" data-total-cash-close="${num2(closingCash)}" title="Opening + Net change (${fmt(openingCash)} + ${fmt(cf.netCash)})">
+          <div class="rpt-bs-totals" data-total-cash-close="${num2(closingCash)}" data-drill="cf-close" title="Click to see the Cash and Bank accounts behind this closing balance. Opening + Net change (${fmt(openingCash)} + ${fmt(cf.netCash)})">
             <span>Total Cash &amp; Bank (Closing)</span><span class="num ${closingCash < 0 ? 'text-red' : ''}">${fmt(closingCash)}</span>
           </div>
         </div>

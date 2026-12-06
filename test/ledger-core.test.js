@@ -154,3 +154,105 @@ test('cashFlowStatement honors a period range', () => {
   assert.equal(cf.cashChange, 250);
   assert.equal(cf.balanced, true);
 });
+
+test('broughtForwardBreakdown itemises and sums to broughtForwardProfit', () => {
+  const accounts = [
+    { id: 'cash', name: 'Cash', group: 'Assets', type: 'Cash', opening: 0 },
+    { id: 'sales', name: 'Sales', group: 'Income', type: 'Other', opening: 500 },
+    { id: 'rent', name: 'Rent', group: 'Expenses', type: 'Other', opening: 100 },
+    { id: 'wages', name: 'Wages', group: 'Expenses', type: 'Other', opening: 0 },
+  ];
+  const vouchers = [
+    { dr: 'wages', cr: 'sales', amount: 40, date: '2026-01-10' },
+    { dr: 'cash', cr: 'sales', amount: 60, date: '2026-01-20' },
+    { dr: 'rent', cr: 'sales', amount: 25, date: '2026-02-05' },
+  ];
+  const feb = { from: '2026-02-01', to: '2026-02-28' };
+  const b = core.broughtForwardBreakdown(accounts, vouchers, feb);
+  const sum = [...b.opening, ...b.prior].reduce((s, x) => s + x.amount, 0);
+  assert.equal(core.round2(sum), core.round2(core.broughtForwardProfit(accounts, vouchers, feb)));
+  assert.equal(core.round2(b.total), 460); // opening 400 + Jan net 60
+  assert.deepEqual(
+    b.opening.map((x) => [x.name, core.round2(x.amount)]),
+    [
+      ['Sales', 500],
+      ['Rent', -100],
+    ]
+  );
+  assert.deepEqual(
+    b.prior.map((x) => [x.name, core.round2(x.amount)]),
+    [
+      ['Sales', 100],
+      ['Wages', -40],
+    ]
+  );
+  // No period selected: brought forward is just the nominal openings.
+  const all = core.broughtForwardBreakdown(accounts, vouchers, null);
+  assert.equal(all.prior.length, 0);
+  assert.equal(core.round2(all.total), 400);
+});
+
+test('profitLossBreakdown itemises the period net and ignores openings', () => {
+  const accounts = [
+    { id: 'sales', name: 'Sales', group: 'Income', type: 'Other', opening: 999 },
+    { id: 'rent', name: 'Rent', group: 'Expenses', type: 'Other', opening: 999 },
+    { id: 'wages', name: 'Wages', group: 'Expenses', type: 'Other', opening: 0 },
+  ];
+  const vouchers = [
+    { dr: 'rent', cr: 'sales', amount: 40, date: '2026-01-10' },
+    { dr: 'wages', cr: 'sales', amount: 60, date: '2026-01-20' },
+    { dr: 'rent', cr: 'sales', amount: 25, date: '2026-02-05' },
+  ];
+  const jan = { from: '2026-01-01', to: '2026-01-31' };
+  const b = core.profitLossBreakdown(accounts, vouchers, jan);
+  assert.equal(core.round2(b.incomeTotal), 100);
+  assert.equal(core.round2(b.expenseTotal), 100);
+  assert.equal(core.round2(b.net), 0);
+  assert.deepEqual(
+    b.income.map((x) => [x.name, core.round2(x.amount)]),
+    [['Sales', 100]]
+  );
+  assert.deepEqual(
+    b.expense.map((x) => [x.name, core.round2(x.amount)]),
+    [
+      ['Rent', 40],
+      ['Wages', 60],
+    ]
+  );
+  // Openings belong to brought-forward equity, never to the period P&L.
+  assert.equal(
+    b.expense.some((x) => x.name === 'Rent' && x.amount === 999),
+    false
+  );
+});
+
+test('trialBalanceBreakdown splits accounts and sums to its printed totals', () => {
+  const accounts = [
+    { id: 'cash', name: 'Cash', group: 'Assets', type: 'Cash', opening: 100 },
+    { id: 'capital', name: 'Capital', group: 'Liabilities', type: 'Other', opening: 100 },
+    { id: 'sales', name: 'Sales', group: 'Income', type: 'Other', opening: 0 },
+    { id: 'rent', name: 'Rent', group: 'Expenses', type: 'Other', opening: 0 },
+  ];
+  const vouchers = [
+    { dr: 'rent', cr: 'cash', amount: 30, date: '2026-01-01' },
+    { dr: 'cash', cr: 'sales', amount: 70, date: '2026-01-02' },
+  ];
+  const tb = core.trialBalanceBreakdown(accounts, vouchers, null);
+  // Cash 100 − 30 + 70 = 140 Dr, Rent 30 Dr, Sales 70 Cr, Capital 100 Cr.
+  assert.equal(core.round2(tb.drTotal), 170);
+  assert.equal(core.round2(tb.crTotal), 170);
+  assert.deepEqual(
+    tb.debit.map((x) => [x.name, core.round2(x.amount)]),
+    [
+      ['Cash', 140],
+      ['Rent', 30],
+    ]
+  );
+  assert.deepEqual(
+    tb.credit.map((x) => [x.name, core.round2(x.amount)]),
+    [
+      ['Capital', 100],
+      ['Sales', 70],
+    ]
+  );
+});

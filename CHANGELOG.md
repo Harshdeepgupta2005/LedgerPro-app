@@ -2,6 +2,31 @@
 
 All notable changes to LedgerPro are documented here. Semantic versioning.
 
+## [1.9.0] - 2026-12-06
+
+### Added
+
+- **Tally-style drill-down in every report** — Trial Balance, Profit & Loss, Balance Sheet and Cash Flow now share one interaction:
+  - Every account line opens that account's ledger.
+  - The Trial Balance total opens its debit/credit account split.
+  - The P&L Net Profit/Loss line opens the income and expense items behind it.
+  - The Balance Sheet's brought-forward and current-period P&L lines open their exact constituent accounts.
+  - Cash Flow activity lines open their ledger, while the profit line, activity totals, net change, and opening/closing cash balances open itemised panels.
+
+  Each item inside a panel links to its ledger, and pressing Esc returns to the report that was open.
+
+## [1.8.0] - 2026-12-06
+
+### Added
+
+- **Tally-style Balance Sheet drill-down** — every account line now opens that account's ledger, and the **Brought-forward profit/loss** line opens an itemised panel showing the exact Income/Expenses items behind it (nominal openings plus results before the selected period). Each item links to its ledger, and pressing Esc returns to the Balance Sheet.
+
+## [1.7.7] - 2026-11-26
+
+### Fixed
+
+- **Sticky report headers no longer show scrolled rows through them** — the Balance Sheet panel headers used a gradient that faded to transparent, so account names and amounts appeared underneath the fixed labels while scrolling. Their background is now fully opaque in both themes, with a harness check to keep it that way.
+
 ## [1.7.6] - 2026-11-26
 
 ### Added

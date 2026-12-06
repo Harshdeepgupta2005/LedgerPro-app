@@ -425,6 +425,22 @@ function wireEvents() {
       return;
     }
 
+    const drill = e.target.closest('[data-drill]');
+    if (drill) {
+      openDrilldown(drill.dataset.drill, drill.dataset.drillValue);
+      return;
+    }
+
+    const reportAccount = e.target.closest('[data-report-account]');
+    if (reportAccount) {
+      // A line inside the drill-down panel: close it first so Escape from the
+      // ledger lands back on the report, not on the panel behind it.
+      const overlay = reportAccount.closest('.modal-overlay');
+      if (overlay) closeModal(overlay);
+      openLedger(reportAccount.dataset.reportAccount);
+      return;
+    }
+
     const row = e.target.closest('[data-ledger]');
     if (row) {
       openLedger(row.dataset.ledger);

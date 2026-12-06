@@ -177,6 +177,77 @@ function broughtForwardProfit(accounts, vouchers, range) {
   return opening + periodFigures(accounts, vouchers, { to: before }).net;
 }
 
+// Itemised view of broughtForwardProfit() for the Balance Sheet drill-down:
+// the nominal (Income/Expenses) opening balances plus, when a period is
+// selected, each account's result before that period. Amounts are normal-
+// balance signed (income adds, expenses subtract), so the items always add up
+// to the exact figure the Balance Sheet prints.
+function broughtForwardBreakdown(accounts, vouchers, range) {
+  range = range || {};
+  const from = range.from || null;
+  const before = from ? prevDate(from) : null;
+  const opening = [];
+  const prior = [];
+  for (const a of accounts) {
+    if (a.group !== 'Income' && a.group !== 'Expenses') continue;
+    const sign = a.group === 'Income' ? 1 : -1;
+    const op = (Number(a.opening) || 0) * sign;
+    if (round2(op) !== 0) opening.push({ id: a.id, name: a.name, group: a.group, amount: op });
+    if (before) {
+      const flow = accountFlow(a, vouchers, { to: before }) * sign;
+      if (round2(flow) !== 0) prior.push({ id: a.id, name: a.name, group: a.group, amount: flow });
+    }
+  }
+  return { opening, prior, total: broughtForwardProfit(accounts, vouchers, range) };
+}
+
+// Itemised P&L: every Income/Expense account's period movement, normal-balance
+// signed, plus the totals the statement prints. Used by the P&L net drill-down
+// and the cash-flow profit drill-down; openings are deliberately excluded (they
+// belong to the Balance Sheet's brought-forward line).
+function profitLossBreakdown(accounts, vouchers, range) {
+  const income = [];
+  const expense = [];
+  for (const a of accounts) {
+    if (a.group !== 'Income' && a.group !== 'Expenses') continue;
+    const amount = round2(accountFlow(a, vouchers, range || {}));
+    if (amount === 0) continue;
+    const row = { id: a.id, name: a.name, group: a.group, amount };
+    if (a.group === 'Income') income.push(row);
+    else expense.push(row);
+  }
+  const incomeTotal = round2(income.reduce((s, x) => s + x.amount, 0));
+  const expenseTotal = round2(expense.reduce((s, x) => s + x.amount, 0));
+  return { income, expense, incomeTotal, expenseTotal, net: round2(incomeTotal - expenseTotal) };
+}
+
+// Debit/credit split for the Trial Balance and its total drill-down. Amounts
+// are absolute (the side decides the column), rows are name-sorted exactly as
+// the report prints them, and the totals come from the listed rows so the
+// panel can never disagree with the footer.
+function trialBalanceBreakdown(accounts, vouchers, range) {
+  const rows = [];
+  for (const a of accounts) {
+    const bal = accountBalance(vouchers, a, range || {});
+    // Same displayed-zero rule as the P&L and Balance Sheet lists: hide any
+    // row that prints as ₹0.00 so totals consist solely of listed rows.
+    const amount = round2(Math.abs(bal));
+    if (amount === 0) continue;
+    const debit = isDebitNormal(a) ? bal >= 0 : bal < 0;
+    rows.push({ id: a.id, name: a.name, group: a.group, amount, debit });
+  }
+  rows.sort((x, y) => x.name.localeCompare(y.name));
+  const debit = rows.filter((r) => r.debit);
+  const credit = rows.filter((r) => !r.debit);
+  return {
+    rows,
+    debit,
+    credit,
+    drTotal: round2(debit.reduce((s, x) => s + x.amount, 0)),
+    crTotal: round2(credit.reduce((s, x) => s + x.amount, 0)),
+  };
+}
+
 // Indirect-method cash flow statement (AS 3 / Ind AS 7). Cash and cash
 // equivalents are Assets typed Cash/Bank. Every other account's period movement
 // is mapped to operating, investing or financing from its category, so the
@@ -208,18 +279,18 @@ function cashFlowStatement(accounts, vouchers, range) {
       if (!keep(amount)) continue;
       if (catOf(a) === 'Current Assets') {
         cfo += amount;
-        operating.push({ name: a.name, amount });
+        operating.push({ id: a.id, name: a.name, group: a.group, amount });
       } else {
-        investing.push({ name: a.name, amount });
+        investing.push({ id: a.id, name: a.name, group: a.group, amount });
       }
     } else if (a.group === 'Liabilities') {
       const amount = change(a);
       if (!keep(amount)) continue;
       if (catOf(a) === 'Current Liabilities') {
         cfo += amount;
-        operating.push({ name: a.name, amount });
+        operating.push({ id: a.id, name: a.name, group: a.group, amount });
       } else {
-        financing.push({ name: a.name, amount });
+        financing.push({ id: a.id, name: a.name, group: a.group, amount });
       }
     }
   }
@@ -397,6 +468,9 @@ if (typeof module !== 'undefined' && module.exports) {
     periodFigures,
     nominalOpeningEquity,
     broughtForwardProfit,
+    broughtForwardBreakdown,
+    profitLossBreakdown,
+    trialBalanceBreakdown,
     REPORT_GROUPS,
     CATEGORIES,
     categoriesFor,

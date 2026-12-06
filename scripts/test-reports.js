@@ -210,6 +210,15 @@ app.whenReady().then(async () => {
       const el = document.querySelector('[data-total-' + name + ']');
       return el ? el.getAttribute('data-total-' + name) : null;
     };
+    // Sticky report headers must be fully opaque: a transparent stop lets
+    // scrolled account rows/amounts show through the fixed label.
+    const stickyOpaque = () =>
+      [...document.querySelectorAll('.rpt-bs-head, .rpt-card thead th')].every((el) => {
+        const s = getComputedStyle(el);
+        const clear = (v) => v.includes('transparent') || v.includes('rgba(0, 0, 0, 0)');
+        const imageCovers = s.backgroundImage !== 'none' && !clear(s.backgroundImage);
+        return !clear(s.backgroundColor) || imageCovers;
+      });
 
     open('trial');
     const tdv = parseFloat(readData('dr')), tcv = parseFloat(readData('cr'));
@@ -223,6 +232,7 @@ app.whenReady().then(async () => {
     };
     const trialDiff = readDiff();
     collect('ui.trial.diff', trialDiff, openImb, 0.005);
+    collect('ui.trial.stickyOpaque', stickyOpaque() ? 1 : 0, 1);
     out.ui = { trialDr: readData('dr'), trialCr: readData('cr'), trialDiff };
 
     open('pl');
@@ -295,10 +305,137 @@ app.whenReady().then(async () => {
     collect('ui.bs.diff', bsDiff, openImb, 0.005);
     out.ui.bsDiff = bsDiff;
 
+    collect('ui.bs.stickyOpaque', stickyOpaque() ? 1 : 0, 1);
     // Same pinned-totals contract for the Balance Sheet's own two panels.
     const bsBars = [...document.querySelectorAll('.rpt-bs-totals')];
     collect('ui.bs.totalsBars', bsBars.length, 2);
     collect('ui.bs.pinned', bsBars.map(pinGap).reduce((s, x) => s + x, 0), 0);
+
+    // ---- Balance Sheet drill-down: accounts open their ledger; the
+    // brought-forward row opens an itemised panel. Escape returns to the sheet.
+    const bsAccountRow = document.querySelector('.rpt-bs-table [data-report-account]');
+    if (bsAccountRow) {
+      const wantName = bsAccountRow.querySelector('td').textContent.trim();
+      const wantId = bsAccountRow.getAttribute('data-report-account');
+      bsAccountRow.click();
+      collect(
+        'ui.bs.accountLedger',
+        !document.getElementById('ledgerOverlay').hidden &&
+          document.getElementById('ledgerTitle').textContent.trim() === wantName &&
+          state.ledgerId === wantId
+          ? 1
+          : 0,
+        1
+      );
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      collect(
+        'ui.bs.accountEsc',
+        document.getElementById('ledgerOverlay').hidden &&
+          state.report === 'balance' &&
+          !!document.querySelector('.rpt-bs-table')
+          ? 1
+          : 0,
+        1
+      );
+    }
+    const broughtTrigger = document.querySelector('[data-drill="brought"]');
+    if (broughtTrigger) {
+      broughtTrigger.click();
+      const broughtModal = document.getElementById('drillModal');
+      const items = [...document.querySelectorAll('#drillBody [data-report-account]')];
+      const itemSum = items.reduce((s, tr) => s + parseFloat(tr.getAttribute('data-amount') || '0'), 0);
+      collect('ui.bs.broughtModal', broughtModal && !broughtModal.hidden && items.length > 0 ? 1 : 0, 1);
+      collect(
+        'ui.bs.broughtItemsSum',
+        itemSum,
+        parseFloat(broughtTrigger.getAttribute('data-total-brought')),
+        0.02
+      );
+      const item = items[0];
+      if (item) {
+        const itemId = item.getAttribute('data-report-account');
+        item.click();
+        collect(
+          'ui.bs.broughtItemLedger',
+          broughtModal.hidden &&
+            !document.getElementById('ledgerOverlay').hidden &&
+            state.ledgerId === itemId
+            ? 1
+            : 0,
+          1
+        );
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        collect(
+          'ui.bs.broughtItemEsc',
+          document.getElementById('ledgerOverlay').hidden && state.report === 'balance' ? 1 : 0,
+          1
+        );
+      }
+    }
+
+    // ---- The same drill-down works on every report: account lines open their
+    // ledger, aggregate lines open the shared panel, and Escape returns to the
+    // report that was open (never the dashboard).
+    const ledgerReturn = (report, selector) => {
+      const row = document.querySelector('#reportBody ' + selector);
+      if (!row) return;
+      const id = row.getAttribute('data-report-account');
+      row.click();
+      collect(
+        'ui.' + report + '.accountLedger',
+        !document.getElementById('ledgerOverlay').hidden && state.ledgerId === id ? 1 : 0,
+        1
+      );
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      collect(
+        'ui.' + report + '.accountEsc',
+        document.getElementById('ledgerOverlay').hidden &&
+          state.report === report &&
+          !!document.querySelector('#reportBody ' + selector)
+          ? 1
+          : 0,
+        1
+      );
+    };
+    const drillSum = (section) =>
+      [...document.querySelectorAll('#drillBody [data-drill-section="' + section + '"]')].reduce(
+        (s, el) => s + parseFloat(el.getAttribute('data-amount') || '0'),
+        0
+      );
+    const closeDrill = (report, label) => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      collect(
+        'ui.' + label + '.modalEsc',
+        document.getElementById('drillModal').hidden && state.report === report ? 1 : 0,
+        1
+      );
+    };
+
+    open('pl');
+    ledgerReturn('pl', '[data-report-account]');
+    const plNetTrigger = document.querySelector('[data-drill="pl-net"]');
+    if (plNetTrigger) {
+      plNetTrigger.click();
+      collect('ui.pl.netModal', !document.getElementById('drillModal').hidden ? 1 : 0, 1);
+      collect(
+        'ui.pl.netItemsSum',
+        drillSum('income') + drillSum('expense'),
+        parseFloat(readData('net')),
+        0.02
+      );
+      closeDrill('pl', 'pl.net');
+    }
+
+    open('trial');
+    ledgerReturn('trial', '[data-report-account]');
+    const trialTrigger = document.querySelector('[data-drill="trial-total"]');
+    if (trialTrigger) {
+      trialTrigger.click();
+      collect('ui.trial.totalModal', !document.getElementById('drillModal').hidden ? 1 : 0, 1);
+      collect('ui.trial.debitSum', drillSum('debit'), parseFloat(readData('dr')), 0.02);
+      collect('ui.trial.creditSum', drillSum('credit'), parseFloat(readData('cr')), 0.02);
+      closeDrill('trial', 'trial.total');
+    }
 
     // ---- Cash flow (indirect, all-time): activities reconcile to cash change ----
     const catOf = (a) =>
@@ -373,6 +510,30 @@ app.whenReady().then(async () => {
     out.expected.cff = +cff.toFixed(2);
     out.expected.netCash = +netCash.toFixed(2);
     out.expected.cashClose = +cashClose.toFixed(2);
+
+    // ---- Cash-flow drill-down: activity lines are accounts; the profit,
+    // group totals, and opening/closing cash all open the shared panel.
+    ledgerReturn('cashflow', '[data-report-account]');
+    const cfDrill = (kind, value, totalKey, label) => {
+      const sel = value
+        ? '[data-drill="' + kind + '"][data-drill-value="' + value + '"]'
+        : '[data-drill="' + kind + '"]';
+      const trigger = document.querySelector(sel);
+      if (!trigger) return;
+      trigger.click();
+      const sum = [...document.querySelectorAll('#drillBody [data-amount]')].reduce(
+        (s, el) => s + parseFloat(el.getAttribute('data-amount') || '0'),
+        0
+      );
+      collect('ui.cf.' + label + 'Modal', !document.getElementById('drillModal').hidden ? 1 : 0, 1);
+      collect('ui.cf.' + label + 'ItemsSum', sum, parseFloat(readData(totalKey)), 0.02);
+      closeDrill('cashflow', 'cf.' + label);
+    };
+    cfDrill('cf-profit', null, 'plnet', 'profit');
+    cfDrill('cf-group', 'operating', 'cfo', 'group');
+    cfDrill('cf-open', null, 'cash-open', 'open');
+    cfDrill('cf-close', null, 'cash-close', 'close');
+    cfDrill('cf-net', null, 'netcash', 'net');
 
     // ---- Bounded period: from first voucher to last voucher ----
     const dates = vouchers.map((v) => v.date).sort();

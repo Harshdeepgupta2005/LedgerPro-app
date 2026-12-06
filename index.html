@@ -630,6 +630,36 @@
       </div>
     </div>
 
+    <div class="modal-overlay" id="drillModal" hidden>
+      <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="drillTitle">
+        <div class="modal-head">
+          <div>
+            <h2 id="drillTitle">Report detail</h2>
+            <p class="muted" id="drillSub"></p>
+          </div>
+          <button class="icon-btn" data-close aria-label="Close dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="rpt-note" id="drillNote"></p>
+          <div class="drill-list">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th scope="col">Item</th>
+                  <th scope="col">Group</th>
+                  <th class="num" scope="col">Amount</th>
+                </tr>
+              </thead>
+              <tbody id="drillBody"></tbody>
+            </table>
+          </div>
+          <div class="drill-total" id="drillTotal"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="modal-overlay" id="dateModal" hidden>
       <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="dateModalTitle">
         <div class="modal-head">

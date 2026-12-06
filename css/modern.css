@@ -1886,6 +1886,10 @@ tr[data-ledger] {
   width: min(420px, calc(100vw - 48px));
 }
 
+.modal.modal-wide {
+  width: min(720px, calc(100vw - 48px));
+}
+
 @keyframes modal-in {
   from {
     opacity: 0;
@@ -2967,7 +2971,14 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 14px 24px;
-  background: linear-gradient(90deg, var(--primary-soft) 0%, transparent 100%);
+  /* Sticky header: every stop must be opaque, or scrolled account rows show
+     through the label/amount text. --primary (not --primary-soft) keeps the
+     tint solid in both themes. */
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary) 9%, var(--surface-2)) 0%,
+    var(--surface-2) 100%
+  );
   border-bottom: 1px solid var(--border);
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   font-weight: 900;
@@ -3024,6 +3035,57 @@ body {
   color: var(--ink-3);
   font-style: italic;
   padding: 18px 24px;
+}
+
+/* Clickable drill-down rows: report accounts, aggregate rows and their detail
+   links all open either a ledger or the shared breakdown panel. */
+[data-drill],
+.rpt-table tbody tr.rpt-drill-row,
+.rpt-bs-table tbody tr.rpt-drill-row,
+.drill-list tbody tr.rpt-drill-row {
+  cursor: pointer;
+}
+
+.rpt-table tbody tr.rpt-drill-row:hover td,
+.rpt-bs-table tbody tr.rpt-drill-row:hover td,
+.drill-list tbody tr.rpt-drill-row:hover td {
+  background: color-mix(in srgb, var(--primary-soft) 70%, transparent);
+}
+
+.drill-list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: auto;
+  max-height: min(52vh, 460px);
+}
+
+.drill-list .table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.drill-total {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 13px 16px;
+  font-weight: 900;
+  font-size: 14px;
+}
+
+.drill-total-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.drill-total .num {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Cash Flow renders through the shared .rpt-bs-table family (no table-css of
